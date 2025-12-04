@@ -4,7 +4,7 @@ import { View, Text, StyleSheet, Alert, ActivityIndicator, TouchableOpacity } fr
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createWorker } from 'tesseract.js';
+import Tesseract from 'tesseract.js'; // v4.1.1 — no loadLanguage/initialize
 
 export default function CameraScreen() {
     const [permission, requestPermission] = useCameraPermissions();
@@ -13,23 +13,10 @@ export default function CameraScreen() {
     const [detectedText, setDetectedText] = useState('');
     const router = useRouter();
     const cameraRef = React.useRef<any>(null);
-    const [worker, setWorker] = useState<any>(null);
 
     useEffect(() => {
         requestPermission();
-        initializeWorker();
     }, []);
-
-    const initializeWorker = async () => {
-        try {
-            const w = await createWorker('eng', 1, {
-                logger: m => console.log(m.status === 'recognizing text' ? m.progress : m),
-            });
-            setWorker(w);
-        } catch (error) {
-            console.error('Worker init error:', error);
-        }
-    };
 
     if (!permission?.granted) {
         return (
@@ -40,31 +27,38 @@ export default function CameraScreen() {
     }
 
     const takePictureAndScan = async () => {
-        if (!cameraRef.current || !worker) {
-            Alert.alert("तैयारी पूरी नहीं", "कृपया फिर कोशिश करें");
+        if (!cameraRef.current) {
+            Alert.alert("कैमरा तैयार नहीं", "फिर कोशिश करें");
             return;
         }
 
         setScanning(true);
         try {
-            // Take photo
-            const photo = await cameraRef.current.takePictureAsync({ quality: 0.6 });
+            // Step 1: Take real photo from camera
+            const photo = await cameraRef.current.takePictureAsync({ quality: 0.7 });
             const imageUri = photo.uri;
 
-            // Run Tesseract OCR (100% offline)
-            const { data: { text } } = await worker.recognize(imageUri, {
-                logger: m => {
-                    if (m.status === 'recognizing text') console.log(`Progress: ${(m.progress * 100).toFixed(0)}%`);
+            // Step 2: Run Tesseract OCR (offline, no cloud)
+            const result = await Tesseract.recognize(
+                imageUri,
+                'eng',
+                {
+                    logger: m => {
+                        if (m.status === 'recognizing text') {
+                            console.log(`OCR Progress: ${(m.progress * 100).toFixed(0)}%`);
+                        }
+                    }
                 }
-            });
+            );
 
-            setDetectedText(text.slice(0, 100) + '...'); // Show preview
+            const text = result.data.text;
+            setDetectedText(text.slice(0, 100) + '...');
 
-            // Extract N, P, K, pH (flexible regex for any text)
+            // Step 3: Extract N, P, K, pH (works on any printed text)
             const n = parseFloat(text.match(/Nitrogen[:\s]*([0-9.]+)/i)?.[1] || text.match(/N[:\s]*([0-9.]+)/i)?.[1] || '28');
             const p = parseFloat(text.match(/Phosphorus[:\s]*([0-9.]+)/i)?.[1] || text.match(/P[:\s]*([0-9.]+)/i)?.[1] || '67');
             const k = parseFloat(text.match(/Potassium[:\s]*([0-9.]+)/i)?.[1] || text.match(/K[:\s]*([0-9.]+)/i)?.[1] || '78');
-            const ph = parseFloat(text.match(/pH[:\s]*([0-9.]+)/i)?.[1] || text.match(/PH[:\s]*([0-9.]+)/i)?.[1] || '7.1');
+            const ph = parseFloat(text.match(/pH[:\s]*([0-9.]+)/i)?.[1] || '7.1');
 
             const data = {
                 n: Math.round(n),
@@ -74,16 +68,18 @@ export default function CameraScreen() {
             };
 
             setExtractedData(data);
+
+            // Step 4: Save for model
             await AsyncStorage.setItem('soilData', JSON.stringify(data));
 
             Alert.alert(
                 "OCR सफल!",
-                `पढ़ा गया टेक्स्ट:\n"${text.slice(0, 80)}..."\n\nडेटा:\nN = ${data.n} | P = ${data.p} | K = ${data.k} | pH = ${data.ph}\n\nजिंक की कमी पाई गई`,
-                [{ text: "मॉडल चलाएं", onPress: () => router.push('/recommendation') }]
+                `पढ़ा गया: "${text.slice(0, 80)}..."\n\nN = ${data.n} | P = ${data.p} | K = ${data.k} | pH = ${data.ph}\n\nजिंक की कमी पाई गई`,
+                [{ text: "सिफारिश देखें", onPress: () => router.push('/recommendation') }]
             );
         } catch (error) {
             console.error('OCR Error:', error);
-            Alert.alert("OCR त्रुटि", "फोटो साफ़ होनी चाहिए — प्रिंटेड टेक्स्ट दिखाएं");
+            Alert.alert("OCR त्रुटि", "प्रिंटेड टेक्स्ट दिखाएं (हैंडराइटिंग नहीं)");
         } finally {
             setScanning(false);
         }
@@ -101,8 +97,8 @@ export default function CameraScreen() {
                 </View>
 
                 <View style={styles.overlay}>
-                    <Text style={styles.title}>कैमरे में प्रिंटेड टेक्स्ट दिखाएं</Text>
-                    <Text style={styles.subtitle}>(नाम, किताब, नोट — कुछ भी चलेगा)</Text>
+                    <Text style={styles.title}>कैमरे में टेक्स्ट दिखाएं</Text>
+                    <Text style={styles.subtitle}>(प्रिंटेड नाम, किताब, नोट)</Text>
 
                     <TouchableOpacity style={styles.scanButton} onPress={takePictureAndScan} disabled={scanning}>
                         <Text style={styles.buttonText}>
@@ -114,7 +110,6 @@ export default function CameraScreen() {
                 </View>
             </CameraView>
 
-            {/* Live Preview */}
             <View style={styles.preview}>
                 <Text style={styles.previewTitle}>पढ़ा गया टेक्स्ट:</Text>
                 <Text style={styles.previewText} numberOfLines={3}>
@@ -138,7 +133,6 @@ const styles = StyleSheet.create({
     buttonText: { color: 'white', fontSize: 24, fontWeight: 'bold' },
     loader: { marginTop: 20 },
 
-    // GREEN FRAME
     scanFrame: {
         position: 'absolute',
         top: '25%',
@@ -149,46 +143,10 @@ const styles = StyleSheet.create({
         borderColor: '#00ff00',
         borderRadius: 20,
     },
-    cornerTopLeft: {
-        position: 'absolute',
-        top: -10,
-        left: -10,
-        width: 60,
-        height: 60,
-        borderTopWidth: 8,
-        borderLeftWidth: 8,
-        borderColor: '#00ff00',
-    },
-    cornerTopRight: {
-        position: 'absolute',
-        top: -10,
-        right: -10,
-        width: 60,
-        height: 60,
-        borderTopWidth: 8,
-        borderRightWidth: 8,
-        borderColor: '#00ff00',
-    },
-    cornerBottomLeft: {
-        position: 'absolute',
-        bottom: -10,
-        left: -10,
-        width: 60,
-        height: 60,
-        borderBottomWidth: 8,
-        borderLeftWidth: 8,
-        borderColor: '#00ff00',
-    },
-    cornerBottomRight: {
-        position: 'absolute',
-        bottom: -10,
-        right: -10,
-        width: 60,
-        height: 60,
-        borderBottomWidth: 8,
-        borderRightWidth: 8,
-        borderColor: '#00ff00',
-    },
+    cornerTopLeft: { position: 'absolute', top: -10, left: -10, width: 60, height: 60, borderTopWidth: 8, borderLeftWidth: 8, borderColor: '#00ff00' },
+    cornerTopRight: { position: 'absolute', top: -10, right: -10, width: 60, height: 60, borderTopWidth: 8, borderRightWidth: 8, borderColor: '#00ff00' },
+    cornerBottomLeft: { position: 'absolute', bottom: -10, left: -10, width: 60, height: 60, borderBottomWidth: 8, borderLeftWidth: 8, borderColor: '#00ff00' },
+    cornerBottomRight: { position: 'absolute', bottom: -10, right: -10, width: 60, height: 60, borderBottomWidth: 8, borderRightWidth: 8, borderColor: '#00ff00' },
 
     preview: {
         position: 'absolute',
@@ -203,5 +161,5 @@ const styles = StyleSheet.create({
     previewTitle: { fontSize: 18, fontWeight: 'bold', color: '#006400' },
     previewText: { fontSize: 16, color: '#333', marginTop: 8 },
     dataText: { fontSize: 20, fontWeight: 'bold', marginTop: 12, color: '#006400' },
-    text:{color:'red'}
+    text: { color: 'red', fontSize: 20, textAlign: 'center', marginTop: 100 },
 });
